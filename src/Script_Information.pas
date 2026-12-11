@@ -5,6 +5,7 @@ unit Script_Information;
 interface
 
 uses
+  {$IFDEF WINDOWS}Windows,{$ENDIF}
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ComCtrls, StdCtrls,
   PrintersDlgs, RichMemo;
 
@@ -38,6 +39,15 @@ type
     resind: array[0..16000] of Integer;
     resline: array[0..16000] of Integer;
     findstr: string;
+    {$IFDEF WINDOWS}
+    FRichHwnd: HWND;
+    FOldRichProc: PtrInt;
+    procedure EnsureRichEdit;
+    procedure UpdateRichBounds;
+    procedure DestroyRichEdit;
+    {$ENDIF}
+    function BuildRTF: AnsiString;
+    procedure PopulateRichEdit;
     procedure ClearItems;
     procedure SortItems;
     procedure AddItem(str: string; rk, ri, rl: Integer; col: TColor);
@@ -51,8 +61,10 @@ type
     procedure ComputeScriptsErrorsInfo;
     procedure ComputeScriptsFindInfo;
     procedure ComputeInfo;
+  protected
+    procedure Resize; override;
   public
-    { Public declarations }
+    destructor Destroy; override;
   end;
 
 procedure ScriptInfo_ShowNamesSorted;
@@ -67,8 +79,7 @@ procedure ScriptInfo_ShowAllConstants;
 implementation
 
 uses
-  {$IFDEF WINDOWS}Windows,{$ENDIF}
-  StrUtils, Printers,
+  Math, StrUtils, Printers,
   Maker_Form, Maker_Images, Maker_Preferences, Maker_Registration,
   Code_Variable, Code_Function, Code_Constant, Code_Check,
   Constant_Main, Trigger_Class, Trigger_Main, Extension_Main,
@@ -82,6 +93,108 @@ uses
 var
   the_form: array[0..12] of TScriptInfoForm;
   i_init: Integer;
+  {$IFDEF WINDOWS}
+  richedModule: HMODULE = 0;
+
+const
+  RICH_EM_EXLINEFROMCHAR = WM_USER + 54;
+  RICH_EM_SETBKGNDCOLOR  = WM_USER + 67;
+  RICH_EM_STREAMIN       = WM_USER + 73;
+  RICH_SF_RTF            = $0002;
+
+type
+  TRichStreamCookie = record
+    Data: PAnsiChar;
+    Len: Integer;
+    Pos: Integer;
+  end;
+  PRichStreamCookie = ^TRichStreamCookie;
+
+  TEditStreamCallback = function(dwCookie: DWORD_PTR; pbBuff: PByte;
+    cb: LONG; var pcb: LONG): DWORD; stdcall;
+
+  TEditStreamRec = record
+    dwCookie: DWORD_PTR;
+    dwError: DWORD;
+    pfnCallback: TEditStreamCallback;
+  end;
+
+function RichStreamInCallback(dwCookie: DWORD_PTR; pbBuff: PByte;
+  cb: LONG; var pcb: LONG): DWORD; stdcall;
+var
+  cookie: PRichStreamCookie;
+  rem, toCopy: Integer;
+begin
+  cookie := PRichStreamCookie(dwCookie);
+  rem := cookie^.Len - cookie^.Pos;
+  if rem <= 0 then
+  begin
+    pcb := 0;
+    Result := 0;
+    Exit;
+  end;
+  toCopy := cb;
+  if toCopy > rem then
+    toCopy := rem;
+  Move(cookie^.Data[cookie^.Pos], pbBuff^, toCopy);
+  Inc(cookie^.Pos, toCopy);
+  pcb := toCopy;
+  Result := 0;
+end;
+
+function RichEditSubclassProc(Wnd: HWND; Msg: UINT; WParam: WPARAM; LParam: LPARAM): LRESULT; stdcall;
+var
+  frm: TScriptInfoForm;
+  oldProc: PtrInt;
+  pt: Windows.TPoint;
+  ch, ln: LRESULT;
+begin
+  frm := TScriptInfoForm(Windows.GetWindowLongPtrW(Wnd, GWL_USERDATA));
+  if frm <> nil then
+    oldProc := frm.FOldRichProc
+  else
+    oldProc := 0;
+
+  if Msg = WM_SETCURSOR then
+  begin
+    if (LParam and $FFFF) = HTCLIENT then
+    begin
+      Windows.SetCursor(Windows.LoadCursor(0, IDC_HAND));
+      Result := 1;
+      Exit;
+    end;
+  end
+  else if Msg = WM_NCDESTROY then
+  begin
+    if (frm <> nil) and (oldProc <> 0) then
+    begin
+      Windows.SetWindowLongPtrW(Wnd, GWL_WNDPROC, oldProc);
+      Windows.SetWindowLongPtrW(Wnd, GWL_USERDATA, 0);
+      frm.FOldRichProc := 0;
+      frm.FRichHwnd := 0;
+    end;
+    if oldProc <> 0 then
+      Result := Windows.CallWindowProcW(Windows.WNDPROC(oldProc), Wnd, Msg, WParam, LParam)
+    else
+      Result := Windows.DefWindowProcW(Wnd, Msg, WParam, LParam);
+    Exit;
+  end;
+
+  if oldProc <> 0 then
+    Result := Windows.CallWindowProcW(Windows.WNDPROC(oldProc), Wnd, Msg, WParam, LParam)
+  else
+    Result := Windows.DefWindowProcW(Wnd, Msg, WParam, LParam);
+
+  if (Msg = WM_LBUTTONDOWN) and (frm <> nil) then
+  begin
+    pt.X := SmallInt(LParam and $FFFF);
+    pt.Y := SmallInt((LParam shr 16) and $FFFF);
+    ch := Windows.SendMessageW(Wnd, EM_CHARFROMPOS, 0, Windows.LPARAM(@pt));
+    ln := Windows.SendMessageW(Wnd, RICH_EM_EXLINEFROMCHAR, 0, ch);
+    frm.FireItem(Integer(ln));
+  end;
+end;
+  {$ENDIF}
 
 function StepName(kind: Integer): string;
 begin
@@ -183,10 +296,210 @@ begin
   Result.BringToFront;
 end;
 
+{$IFDEF WINDOWS}
+procedure TScriptInfoForm.EnsureRichEdit;
+begin
+  if FRichHwnd <> 0 then
+    Exit;
+  if richedModule = 0 then
+    richedModule := Windows.LoadLibraryW('RICHED20.DLL');
+  HandleNeeded;
+  InfoList.Visible := False;
+  FRichHwnd := Windows.CreateWindowExW(
+    WS_EX_CLIENTEDGE,
+    'RichEdit20W',
+    nil,
+    WS_CHILD or WS_VISIBLE or WS_TABSTOP or WS_VSCROLL or
+      ES_MULTILINE or ES_AUTOVSCROLL or ES_AUTOHSCROLL or ES_READONLY,
+    0, ToolBar.Height, ClientWidth, Max(0, ClientHeight - ToolBar.Height - InfoStatus.Height),
+    Handle, 0, System.HInstance, nil);
+  if FRichHwnd <> 0 then
+  begin
+    Windows.SetWindowLongPtrW(FRichHwnd, GWL_USERDATA, LONG_PTR(Self));
+    FOldRichProc := Windows.SetWindowLongPtrW(FRichHwnd, GWL_WNDPROC, LONG_PTR(@RichEditSubclassProc));
+    Windows.SendMessageW(FRichHwnd, RICH_EM_SETBKGNDCOLOR, 0, Windows.GetSysColor(COLOR_WINDOW));
+    UpdateRichBounds;
+  end
+  else
+    InfoList.Visible := True;
+end;
+
+procedure TScriptInfoForm.UpdateRichBounds;
+var
+  topY, h: Integer;
+begin
+  if FRichHwnd = 0 then
+    Exit;
+  topY := ToolBar.Top + ToolBar.Height;
+  h := ClientHeight - topY - InfoStatus.Height;
+  if h < 0 then
+    h := 0;
+  Windows.MoveWindow(FRichHwnd, 0, topY, ClientWidth, h, True);
+end;
+
+procedure TScriptInfoForm.DestroyRichEdit;
+begin
+  if FRichHwnd <> 0 then
+  begin
+    if Windows.IsWindow(FRichHwnd) then
+    begin
+      if FOldRichProc <> 0 then
+      begin
+        Windows.SetWindowLongPtrW(FRichHwnd, GWL_WNDPROC, FOldRichProc);
+        Windows.SetWindowLongPtrW(FRichHwnd, GWL_USERDATA, 0);
+      end;
+      Windows.DestroyWindow(FRichHwnd);
+    end;
+    FRichHwnd := 0;
+    FOldRichProc := 0;
+  end;
+end;
+{$ENDIF}
+
+procedure TScriptInfoForm.Resize;
+begin
+  inherited Resize;
+  {$IFDEF WINDOWS}
+  UpdateRichBounds;
+  {$ENDIF}
+end;
+
+destructor TScriptInfoForm.Destroy;
+begin
+  {$IFDEF WINDOWS}
+  DestroyRichEdit;
+  {$ENDIF}
+  inherited Destroy;
+end;
+
+function TScriptInfoForm.BuildRTF: AnsiString;
+var
+  palette: array of LongInt;
+  palCount: Integer;
+  sl: TStringList;
+  i, k, ci: Integer;
+  rgb: LongInt;
+  lineBuf: AnsiString;
+
+  function FindOrAddColor(c: TColor): Integer;
+  var
+    m: Integer;
+    cr: LongInt;
+  begin
+    cr := ColorToRGB(c);
+    for m := 0 to palCount - 1 do
+      if palette[m] = cr then
+        Exit(m + 1);
+    SetLength(palette, palCount + 1);
+    palette[palCount] := cr;
+    Inc(palCount);
+    Result := palCount;
+  end;
+
+  function EscapeRTFLine(const s: string): AnsiString;
+  var
+    idx: Integer;
+    u: UnicodeString;
+    ch: WideChar;
+    code: Word;
+  begin
+    u := UTF8Decode(s);
+    Result := '';
+    for idx := 1 to Length(u) do
+    begin
+      ch := u[idx];
+      code := Ord(ch);
+      if ch = '\' then
+        Result := Result + '\\'
+      else if ch = '{' then
+        Result := Result + '\{'
+      else if ch = '}' then
+        Result := Result + '\}'
+      else if (code >= 32) and (code <= 127) then
+        Result := Result + AnsiChar(code)
+      else if ch = #9 then
+        Result := Result + '\tab '
+      else if code > 127 then
+        Result := Result + '\u' + AnsiString(IntToStr(SmallInt(code))) + '?';
+    end;
+  end;
+
+begin
+  palCount := 0;
+  SetLength(palette, 0);
+  for i := 0 to numb - 1 do
+    FindOrAddColor(colors[i]);
+
+  sl := TStringList.Create;
+  try
+    sl.LineBreak := #13#10;
+    lineBuf := '{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fmodern\fcharset0 Courier New;}}' +
+               '{\colortbl;';
+    for k := 0 to palCount - 1 do
+    begin
+      rgb := palette[k];
+      lineBuf := lineBuf + '\red' + AnsiString(IntToStr(rgb and $FF)) +
+        '\green' + AnsiString(IntToStr((rgb shr 8) and $FF)) +
+        '\blue' + AnsiString(IntToStr((rgb shr 16) and $FF)) + ';';
+    end;
+    lineBuf := lineBuf + '}\viewkind4\uc1\pard\f0\fs16';
+    sl.Add(string(lineBuf));
+
+    for i := 0 to numb - 1 do
+    begin
+      ci := FindOrAddColor(colors[i]);
+      if i < numb - 1 then
+        sl.Add('\cf' + IntToStr(ci) + ' ' + string(EscapeRTFLine(items[i])) + '\par')
+      else
+        sl.Add('\cf' + IntToStr(ci) + ' ' + string(EscapeRTFLine(items[i])));
+    end;
+    sl.Add('}');
+    Result := AnsiString(sl.Text);
+  finally
+    sl.Free;
+  end;
+end;
+
+procedure TScriptInfoForm.PopulateRichEdit;
+var
+  i: Integer;
+  {$IFDEF WINDOWS}
+  rtf: AnsiString;
+  cookie: TRichStreamCookie;
+  es: TEditStreamRec;
+  {$ENDIF}
+begin
+  {$IFDEF WINDOWS}
+  EnsureRichEdit;
+  if FRichHwnd <> 0 then
+  begin
+    rtf := BuildRTF;
+    cookie.Data := PAnsiChar(rtf);
+    cookie.Len := Length(rtf);
+    cookie.Pos := 0;
+    es.dwCookie := DWORD_PTR(@cookie);
+    es.dwError := 0;
+    es.pfnCallback := @RichStreamInCallback;
+    Windows.SendMessageW(FRichHwnd, RICH_EM_STREAMIN, RICH_SF_RTF, Windows.LPARAM(@es));
+    Windows.SendMessageW(FRichHwnd, EM_SETSEL, 0, 0);
+    Windows.SendMessageW(FRichHwnd, EM_SCROLLCARET, 0, 0);
+    Exit;
+  end;
+  {$ENDIF}
+  InfoList.Lines.BeginUpdate;
+  try
+    InfoList.Lines.Clear;
+    for i := 0 to numb - 1 do
+      InfoList.Lines.Add(items[i]);
+  finally
+    InfoList.Lines.EndUpdate;
+  end;
+end;
+
 procedure TScriptInfoForm.ClearItems;
 begin
-  InfoList.Lines.Clear;
   numb := 0;
+  InfoList.Lines.Clear;
 end;
 
 procedure TScriptInfoForm.SortItems;
@@ -215,14 +528,6 @@ begin
         colors[j] := colors[j + 1];
         colors[j + 1] := ctmp;
       end;
-  InfoList.Lines.BeginUpdate;
-  try
-    InfoList.Clear;
-    for i := 0 to numb - 1 do
-      InfoList.Lines.Add(items[i]);
-  finally
-    InfoList.Lines.EndUpdate;
-  end;
 end;
 
 procedure TScriptInfoForm.AddItem(str: string; rk, ri, rl: Integer; col: TColor);
@@ -235,12 +540,11 @@ begin
   reskind[numb - 1] := rk;
   resind[numb - 1] := ri;
   resline[numb - 1] := rl;
-  InfoList.Lines.Add(str);
 end;
 
 procedure TScriptInfoForm.FireItem(ind: Integer);
 begin
-  if (ind >= 0) and (ind < InfoList.Lines.Count) and (ind < numb) then
+  if (ind >= 0) and (ind < numb) then
   begin
     case reskind[ind] of
       1: Sprite_EditProperties(resind[ind]);
@@ -855,6 +1159,7 @@ begin
     7: ComputeAllConstants;
     8: ComputeExtensionFunctions;
   end;
+  PopulateRichEdit;
 end;
 
 procedure TScriptInfoForm.OKBtnClick(Sender: TObject);
@@ -863,9 +1168,37 @@ begin
 end;
 
 procedure TScriptInfoForm.SaveBtnClick(Sender: TObject);
+var
+  fs: TFileStream;
+  rtf: AnsiString;
+  sl: TStringList;
+  i: Integer;
 begin
   if SaveDialog1.Execute then
-    InfoList.Lines.SaveToFile(SaveDialog1.FileName);
+  begin
+    if LowerCase(ExtractFileExt(SaveDialog1.FileName)) = '.rtf' then
+    begin
+      rtf := BuildRTF;
+      fs := TFileStream.Create(SaveDialog1.FileName, fmCreate);
+      try
+        if Length(rtf) > 0 then
+          fs.WriteBuffer(rtf[1], Length(rtf));
+      finally
+        fs.Free;
+      end;
+    end
+    else
+    begin
+      sl := TStringList.Create;
+      try
+        for i := 0 to numb - 1 do
+          sl.Add(items[i]);
+        sl.SaveToFile(SaveDialog1.FileName);
+      finally
+        sl.Free;
+      end;
+    end;
+  end;
 end;
 
 procedure TScriptInfoForm.PrintBtnClick(Sender: TObject);
@@ -877,24 +1210,22 @@ begin
     Printer.Title := Caption;
     Printer.BeginDoc;
     try
-      Printer.Canvas.Font.Assign(InfoList.Font);
+      Printer.Canvas.Font.Name := 'Courier New';
+      Printer.Canvas.Font.Size := 8;
       lineH := Printer.Canvas.TextHeight('Ag') + 4;
       if lineH <= 0 then
         lineH := 20;
       margin := 100;
       y := margin;
-      for i := 0 to InfoList.Lines.Count - 1 do
+      for i := 0 to numb - 1 do
       begin
         if y + lineH > Printer.PageHeight - margin then
         begin
           Printer.NewPage;
           y := margin;
         end;
-        if i < numb then
-          Printer.Canvas.Font.Color := colors[i]
-        else
-          Printer.Canvas.Font.Color := clBlack;
-        Printer.Canvas.TextOut(margin, y, InfoList.Lines[i]);
+        Printer.Canvas.Font.Color := colors[i];
+        Printer.Canvas.TextOut(margin, y, items[i]);
         Inc(y, lineH);
       end;
     finally
