@@ -10,10 +10,6 @@ uses
   BM32_Bitmap, Background_Class;
 
 type
-  TBackgroundImageEditFunc = function(var bm: TBitmap32; const title: string;
-    allowResize: Boolean; var nextAction: Integer;
-    allowPrev, allowNext, resetZoom: Boolean): Boolean;
-
   TBackgroundForm = class(TForm)
     Panel1: TPanel;
     OKBtn: TBitBtn;
@@ -70,16 +66,14 @@ type
     { Public declarations }
   end;
 
-var
-  Background_EditImageFunc: TBackgroundImageEditFunc = nil;
-
 function Background_ShowForm(ind: Integer): TBackgroundForm;
 
 implementation
 
 uses
   Background_Main, Resource_Tree, Maker_Preferences, Maker_Form,
-  Support_File, Support_PictureDialog, BM32_Color, BM32_Effect, BM32_Misc;
+  ImageEditor_Form, Editor_TransparencyForm,
+  Support_File, Support_PictureDialog, BM32_Color, BM32_Effect;
 
 {$R *.lfm}
 
@@ -128,7 +122,7 @@ begin
         BM32_SmoothEdges(tmpBg.image);
       AWidth := tmpBg.width;
       AHeight := tmpBg.height;
-      checker := BM32_CreateCheckerboard(tmpBg.width, tmpBg.height, 8, c32White, c32LtGray);
+      checker := CreateTransparencyBitmap32(tmpBg.width, tmpBg.height);
       try
         checker.Draw(0, 0, tmpBg.image, bmBlend);
         bmp := checker.CreateBitmap;
@@ -160,7 +154,7 @@ begin
     Exit;
   end;
 
-  checker := BM32_CreateCheckerboard(theback.width, theback.height, 8, c32White, c32LtGray);
+  checker := CreateTransparencyBitmap32(theback.width, theback.height);
   try
     checker.Draw(0, 0, theback.image, bmBlend);
     bmp := checker.CreateBitmap;
@@ -290,39 +284,13 @@ procedure TBackgroundForm.EditBtnClick(Sender: TObject);
 var
   bm: TBitmap32;
   nextact: Integer;
-  fn: string;
-  edited: Boolean;
 begin
   bm := TBitmap32.Create(theback.image);
   try
     if (bm.Width = 0) and (bm.Height = 0) then
-      bm.Resize(64, 64, c32White);
-    edited := False;
+      bm.Resize(64, 64, c32Transparent);
     nextact := 0;
-
-    if (not pref_imageeditorinternal) and (pref_imageeditor <> '') and
-       FileExists(pref_imageeditor) then
-    begin
-      fn := File_TempFile('.png');
-      bm.SaveToImageFile(fn);
-      Hide;
-      File_Execute(pref_imageeditor, '"' + fn + '"', ExtractFilePath(pref_imageeditor), True);
-      Show;
-      if FileExists(fn) then
-      begin
-        edited := bm.LoadFromImageFile(fn);
-        SysUtils.DeleteFile(fn);
-      end;
-    end
-    else if Assigned(Background_EditImageFunc) then
-    begin
-      edited := Background_EditImageFunc(bm, Background_Name(theindex),
-        True, nextact, False, False, True);
-    end
-    else
-      ShowMessage('Image editor is not available.');
-
-    if edited then
+    if Image_Edit(bm, Background_Name(theindex), True, True, False, False, nextact) then
     begin
       theback.AssignBitmap(bm);
       Background_SetChanged(theindex);

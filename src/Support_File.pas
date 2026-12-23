@@ -20,9 +20,7 @@ procedure MakeTempDir;
 procedure DestroyDir(base, dir: string);
 procedure DestroyTempDir;
 function File_TempFile(ext: string): string;
-function File_TempFileWithBase(base, ext: string): string;
 procedure File_RemoveTempDirs;
-function File_HomeDir: string;
 
 implementation
 
@@ -248,13 +246,6 @@ begin
   until not FileExists(Result);
 end;
 
-function File_TempFileWithBase(base, ext: string): string;
-begin
-  repeat
-    Result := tempdir + DirectorySeparator + base + IntToStr(Random(100000)) + ext;
-  until not FileExists(Result);
-end;
-
 procedure File_RemoveTempDirs;
 var
   sr: TSearchRec;
@@ -293,23 +284,6 @@ begin
       list.Free;
     end;
   end;
-end;
-
-function File_HomeDir: string;
-var
-  s: string;
-begin
-  {$IFDEF DARWIN}
-  s := GetEnvironmentVariable('HOME');
-  if not DirectoryExists(s) then
-    s := ExcludeTrailingPathDelimiter(GetUserDir);
-  Result := s;
-  {$ELSE}
-  s := SysUtils.GetEnvironmentVariable('USERPROFILE');
-  if s = '' then
-    s := ExcludeTrailingPathDelimiter(GetUserDir);
-  Result := ExcludeTrailingPathDelimiter(s);
-  {$ENDIF}
 end;
 
 initialization

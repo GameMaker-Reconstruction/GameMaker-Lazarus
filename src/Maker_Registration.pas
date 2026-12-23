@@ -10,12 +10,10 @@ uses
 var
   proversion: Boolean = True;
   prochecked: Boolean = True;
-  OnProUpgradeComplete: TNotifyEvent = nil;
 
 function Pro_Check_Direct: Boolean;
 function Pro_Check: Boolean;
 function Pro_Check_Force: Boolean;
-function IsPro: Boolean;
 procedure Pro_Upgrade;
 
 implementation
@@ -47,11 +45,6 @@ begin
   Result := proversion;
 end;
 
-function IsPro: Boolean;
-begin
-  Result := Pro_Check;
-end;
-
 procedure Pro_Upgrade;
 var
   Frm: TRegisterForm;
@@ -69,8 +62,6 @@ begin
       proversion := True;
       prochecked := True;
       ShowMessage('Your copy of Game Maker is now upgraded to the Standard Edition.');
-      if Assigned(OnProUpgradeComplete) then
-        OnProUpgradeComplete(nil);
     end;
   end;
 end;

@@ -167,7 +167,6 @@ var
   pref_snippets: Boolean;
   pref_checkcode: Boolean;
   pref_codecolors: array[0..11] of TColor;
-  pref_colors: array[0..15] of TColor;
   pref_groupundo: Boolean;
   pref_automaticindent: Boolean;
   pref_smarttabs: Boolean;
@@ -243,26 +242,6 @@ uses
 var
   reg: TRegistry = nil;
 
-procedure SyncLegacyColors;
-begin
-  pref_colors[0] := pref_codecolors[0];
-  pref_colors[1] := pref_codecolors[1];
-  pref_colors[2] := pref_codecolors[3];
-  pref_colors[3] := pref_codecolors[8];
-  pref_colors[4] := pref_codecolors[8];
-  pref_colors[5] := pref_codecolors[8];
-  pref_colors[6] := pref_codecolors[8];
-  pref_colors[7] := pref_codecolors[8];
-  pref_colors[8] := pref_codecolors[7];
-  pref_colors[9] := pref_codecolors[5];
-  pref_colors[10] := pref_codecolors[5];
-  pref_colors[11] := pref_codecolors[6];
-  pref_colors[12] := pref_codecolors[4];
-  pref_colors[13] := pref_codecolors[8];
-  pref_colors[14] := pref_codecolors[8];
-  pref_colors[15] := pref_codecolors[8];
-end;
-
 procedure Preferences_ResetCodeColors;
 begin
   pref_codecolors[0] := $000000;   // Normal Text (clBlack)
@@ -277,7 +256,6 @@ begin
   pref_codecolors[9] := $FFFFFF;   // Background Colour (clWhite)
   pref_codecolors[10] := 14744314; // Current Line
   pref_codecolors[11] := 10512464; // Selection Colour
-  SyncLegacyColors;
 end;
 
 function Reg_CheckKey(key: string): Boolean;
@@ -459,7 +437,6 @@ begin
   pref_codecolors[9] := TColor(Reg_ReadInteger('CodeColor9', $FFFFFF));
   pref_codecolors[10] := TColor(Reg_ReadInteger('CodeColor10', 14744314));
   pref_codecolors[11] := TColor(Reg_ReadInteger('CodeColor11', 10512464));
-  SyncLegacyColors;
 
   pref_fontname := Reg_ReadString('FontName', 'Courier New');
   pref_fontsize := Reg_ReadInteger('FontSize', 10);
@@ -817,7 +794,6 @@ begin
       pref_showdebugtrace := DebugTraceCheckBox.Checked;
       pref_roomminimap := roomeditorminimap.Checked;
 
-      SyncLegacyColors;
       Preferences_Save;
     end
     else
@@ -825,7 +801,6 @@ begin
       for i := 0 to 11 do
         pref_codecolors[i] := savedColors[i];
       pref_roombackgroundcolor := savedRoomBg;
-      SyncLegacyColors;
     end;
   end;
 end;
@@ -860,7 +835,6 @@ begin
   begin
     pref_codecolors[ColorList.ItemIndex] := ColorDialog1.Color;
     ColorShape.Brush.Color := pref_codecolors[ColorList.ItemIndex];
-    SyncLegacyColors;
   end;
 end;
 

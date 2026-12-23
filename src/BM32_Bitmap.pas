@@ -62,8 +62,6 @@ type
     procedure StretchDraw(canv: TCanvas; const r: TRect); overload;
     procedure StretchDraw(canv: TCanvas; x, y, w, h: Integer); overload;
     procedure DrawTiled(canv: TCanvas; const r: TRect; x, y: Integer; htiled, vtiled: Boolean);
-    procedure DrawBackground(canv: TCanvas; const r: TRect; blocksize: Integer = 8;
-      col1: TColor = clWhite; col2: TColor = clSilver);
 
     procedure ColorMaskedPart(x, y: Integer; bm: TBitmap32; xo, yo, wo, ho: Integer; col: TColor32);
     procedure ColorMasked(x, y: Integer; bm: TBitmap32; col: TColor32);
@@ -1090,33 +1088,6 @@ begin
     until py >= h;
   finally
     tmp.Free;
-  end;
-end;
-
-procedure TBitmap32.DrawBackground(canv: TCanvas; const r: TRect; blocksize: Integer;
-  col1: TColor; col2: TColor);
-var
-  x, y, nx, ny, bx, by: Integer;
-begin
-  if canv = nil then
-    Exit;
-  if blocksize < 1 then
-    blocksize := 1;
-  canv.Brush.Style := bsSolid;
-  nx := (r.Right - r.Left + blocksize - 1) div blocksize;
-  ny := (r.Bottom - r.Top + blocksize - 1) div blocksize;
-  for y := 0 to ny - 1 do
-  begin
-    by := r.Top + y * blocksize;
-    for x := 0 to nx - 1 do
-    begin
-      bx := r.Left + x * blocksize;
-      if ((x + y) and 1) = 0 then
-        canv.Brush.Color := col1
-      else
-        canv.Brush.Color := col2;
-      canv.FillRect(Rect(bx, by, Min(bx + blocksize, r.Right), Min(by + blocksize, r.Bottom)));
-    end;
   end;
 end;
 

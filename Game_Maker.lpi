@@ -170,10 +170,6 @@
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
-        <Filename Value="src\Code_Help.pas"/>
-        <IsPartOfProject Value="True"/>
-      </Unit>
-      <Unit>
         <Filename Value="src\Code_Phase1.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
@@ -308,10 +304,6 @@
       </Unit>
       <Unit>
         <Filename Value="src\GM81_Compat.pas"/>
-        <IsPartOfProject Value="True"/>
-      </Unit>
-      <Unit>
-        <Filename Value="src\GifAnim.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
@@ -658,10 +650,6 @@
       </Unit>
       <Unit>
         <Filename Value="src\Support_Menu.pas"/>
-        <IsPartOfProject Value="True"/>
-      </Unit>
-      <Unit>
-        <Filename Value="src\Support_OS.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>

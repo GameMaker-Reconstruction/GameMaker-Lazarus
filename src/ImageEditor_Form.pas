@@ -413,11 +413,6 @@ var
 
 function Image_Edit(var bm: TBitmap32; const name: string; allowresize: Boolean;
   resetzoom: Boolean; hasprev, hasnext: Boolean; var dir: Integer): Boolean;
-function EditBitmap32(var bm: TBitmap32; const name: string;
-  allowresize: Boolean = True): Boolean; overload;
-function EditBitmap32(var bm: TBitmap32; const name: string;
-  allowresize, resetzoom, hasprev, hasnext: Boolean;
-  var dir: Integer): Boolean; overload;
 
 implementation
 
@@ -567,21 +562,6 @@ begin
       bm.Assign(curimage);
     FreeAndNil(curimage);
   end;
-end;
-
-function EditBitmap32(var bm: TBitmap32; const name: string;
-  allowresize: Boolean): Boolean;
-var
-  dir: Integer;
-begin
-  dir := 0;
-  Result := Image_Edit(bm, name, allowresize, True, False, False, dir);
-end;
-
-function EditBitmap32(var bm: TBitmap32; const name: string;
-  allowresize, resetzoom, hasprev, hasnext: Boolean; var dir: Integer): Boolean;
-begin
-  Result := Image_Edit(bm, name, allowresize, resetzoom, hasprev, hasnext, dir);
 end;
 
 { TImageEditorForm }
