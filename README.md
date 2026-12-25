@@ -7,6 +7,7 @@ An open-source 1:1 Lazarus (Free Pascal / LCL) reconstruction of the classic **G
 - `Game_Maker.lpr` / `Game_Maker.lpi` — Lazarus project entry point and build configuration (`Debug` and `Release` modes).
 - `src/` — Pascal source units (`.pas`) and LCL form definitions (`.lfm`).
 - `runtime/` — Runtime assets required by the IDE (`lib/`, `extensions/`, `tutorials/`, `html/`, `rundata`, `dxdata`, `fnames`, `snippets.txt`, `Game_Maker.chm`, etc.), automatically synced to `build/bin/` after compilation.
+  - `runtime/rundata` is provided by the open-source runner implementation [Runner-Lazarus](https://github.com/GameMaker-Reconstruction/Runner-Lazarus).
 - `build/` — Generated build outputs (`build/bin/Game_Maker.exe` and `build/lib/`).
 
 ## Building
