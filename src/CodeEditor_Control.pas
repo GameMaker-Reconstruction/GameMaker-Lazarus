@@ -14,7 +14,7 @@ type
   TUndo = class(TObject)
   public
     kind: Integer;
-    lines: array of string;
+    lines: array of UnicodeString;
     firstline: Integer;
     lastline: Integer;
     rfirstline: Integer;
@@ -79,7 +79,7 @@ type
     helpCurrent: string;
     helpAfter: string;
 
-    searchStr: string;
+    searchStr: UnicodeString;
     searchCase: Boolean;
     searchWhole: Boolean;
 
@@ -107,17 +107,25 @@ type
     runBgMode: Integer;
     runColorIdx: Integer;
     runUseColor: Boolean;
-    runCount: Integer;
+    runWidthCells: Integer;
     runText: string;
+
+    {$IFDEF WINDOWS}
+    FLastImeX: Integer;
+    FLastImeY: Integer;
+    FLastImeFontSize: Integer;
+    {$ENDIF}
 
     procedure DoChanged;
     function GetLineCount: Integer;
     procedure InitLines;
-    procedure SetLineText(idx: Integer; const s: string);
-    procedure InsertLine(idx: Integer; const s: string);
-    function GetLineText(idx: Integer): string;
+    procedure SetLineText(idx: Integer; const s: UnicodeString);
+    procedure InsertLine(idx: Integer; const s: UnicodeString);
+    function GetLineText(idx: Integer): UnicodeString;
     procedure SetAllText(const s: string);
     function GetAllText: string;
+    function ColToVisualCol(ln, col: Integer): Integer;
+    function PixelXToCol(ln, X: Integer; allowNegative: Boolean): Integer;
 
     procedure CreateErrorBar;
     procedure FixBottomAlignOrder;
@@ -188,7 +196,7 @@ type
     function InternalFindLast: Boolean;
     function InternalFindPrev: Boolean;
     function InternalFindNext: Boolean;
-    procedure ReplaceCurrentMatch(const repl: string);
+    procedure ReplaceCurrentMatch(const repl: UnicodeString);
 
     procedure FindMatchingBracket;
     procedure UpdateFunctionHelp;
@@ -204,6 +212,7 @@ type
     procedure DoPrint(const title: string);
 
     procedure InsertTab;
+    procedure InsertUnicodeText(const txt: UnicodeString);
 
     procedure HandleMouseDown(Sender: TObject; Button: TMouseButton;
       Shift: TShiftState; X, Y: Integer);
@@ -218,6 +227,10 @@ type
     procedure HandleDblClick(Sender: TObject);
 
     procedure WMGetDlgCode(var Msg: TLMNoParams); message LM_GETDLGCODE;
+    {$IFDEF WINDOWS}
+    procedure UpdateIMEPosition(force: Boolean);
+    procedure WMImeStartComposition(var Msg: TLMessage); message WM_IME_STARTCOMPOSITION;
+    {$ENDIF}
   protected
     procedure Resize; override;
     procedure Paint; override;
@@ -262,6 +275,7 @@ type
     procedure ReplaceCompletion;
     procedure HandleKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure HandleKeyPress(Sender: TObject; var Key: Char);
+    procedure HandleUTF8KeyPress(Sender: TObject; var UTF8Key: TUTF8Char);
 
     property IsCode: Boolean read FIsCode write FIsCode;
     property OnChange: TNotifyEvent read FOnChange write FOnChange;
@@ -273,11 +287,206 @@ type
 implementation
 
 uses
-  Math, Maker_Preferences, Maker_Images, Code_Check,
+  Math, {$IFDEF WINDOWS}Imm,{$ENDIF} Maker_Preferences, Maker_Images, Code_Check,
   Script_Main, Object_Main, Sprite_Main, Sound_Main, Background_Main,
   Path_Main, Font_Main, TimeLine_Main, Room_Main;
 
-function IsIdentChar(c: Char): Boolean;
+function IsValidUTF8(const s: string): Boolean;
+var
+  i, len: Integer;
+  b, b2, b3, b4: Byte;
+begin
+  Result := True;
+  len := Length(s);
+  i := 1;
+  while i <= len do
+  begin
+    b := Byte(s[i]);
+    if b < $80 then
+      Inc(i)
+    else if (b >= $C2) and (b <= $DF) then
+    begin
+      if (i + 1 > len) or ((Byte(s[i + 1]) and $C0) <> $80) then
+        Exit(False);
+      Inc(i, 2);
+    end
+    else if (b >= $E0) and (b <= $EF) then
+    begin
+      if i + 2 > len then
+        Exit(False);
+      b2 := Byte(s[i + 1]);
+      b3 := Byte(s[i + 2]);
+      if ((b2 and $C0) <> $80) or ((b3 and $C0) <> $80) then
+        Exit(False);
+      if (b = $E0) and (b2 < $A0) then
+        Exit(False);
+      if (b = $ED) and (b2 >= $A0) then
+        Exit(False);
+      Inc(i, 3);
+    end
+    else if (b >= $F0) and (b <= $F4) then
+    begin
+      if i + 3 > len then
+        Exit(False);
+      b2 := Byte(s[i + 1]);
+      b3 := Byte(s[i + 2]);
+      b4 := Byte(s[i + 3]);
+      if ((b2 and $C0) <> $80) or ((b3 and $C0) <> $80) or ((b4 and $C0) <> $80) then
+        Exit(False);
+      if (b = $F0) and (b2 < $90) then
+        Exit(False);
+      if (b = $F4) and (b2 > $8F) then
+        Exit(False);
+      Inc(i, 4);
+    end
+    else
+      Exit(False);
+  end;
+end;
+
+function DecodeToUnicode(const s: string): UnicodeString;
+{$IFDEF WINDOWS}
+var
+  n: Integer;
+{$ENDIF}
+begin
+  if s = '' then
+  begin
+    Result := '';
+    Exit;
+  end;
+  if IsValidUTF8(s) then
+  begin
+    Result := UTF8Decode(s);
+    Exit;
+  end;
+  {$IFDEF WINDOWS}
+  n := MultiByteToWideChar(CP_ACP, 0, PAnsiChar(s), Length(s), nil, 0);
+  if n > 0 then
+  begin
+    SetLength(Result, n);
+    MultiByteToWideChar(CP_ACP, 0, PAnsiChar(s), Length(s), PWideChar(Result), n);
+    Exit;
+  end;
+  {$ENDIF}
+  Result := UTF8Decode(s);
+end;
+
+function SpacesU(n: Integer): UnicodeString;
+var
+  i: Integer;
+begin
+  if n <= 0 then
+    Result := ''
+  else
+  begin
+    SetLength(Result, n);
+    for i := 1 to n do
+      Result[i] := ' ';
+  end;
+end;
+
+function ExpandTabsU(const s: UnicodeString; tabSize: Integer): UnicodeString;
+var
+  i, len, tabCount, dst, k: Integer;
+begin
+  len := Length(s);
+  if len = 0 then
+  begin
+    Result := '';
+    Exit;
+  end;
+  if tabSize < 1 then
+    tabSize := 1;
+  tabCount := 0;
+  for i := 1 to len do
+    if s[i] = #9 then
+      Inc(tabCount);
+  if tabCount = 0 then
+  begin
+    Result := s;
+    Exit;
+  end;
+  SetLength(Result, len + tabCount * (tabSize - 1));
+  dst := 1;
+  for i := 1 to len do
+  begin
+    if s[i] = #9 then
+    begin
+      for k := 1 to tabSize do
+      begin
+        Result[dst] := ' ';
+        Inc(dst);
+      end;
+    end
+    else
+    begin
+      Result[dst] := s[i];
+      Inc(dst);
+    end;
+  end;
+end;
+
+function Utf8BytePosToCharCol(const line: UnicodeString; bytePos1Based: Integer): Integer;
+var
+  i, len, byteAcc, b: Integer;
+  c: Word;
+begin
+  if bytePos1Based <= 1 then
+    Exit(0);
+  len := Length(line);
+  byteAcc := 0;
+  for i := 1 to len do
+  begin
+    c := Ord(line[i]);
+    if c < $80 then
+      b := 1
+    else if c < $800 then
+      b := 2
+    else if (c >= $D800) and (c <= $DFFF) then
+      b := 2
+    else
+      b := 3;
+    if byteAcc + b >= bytePos1Based then
+      Exit(i - 1);
+    Inc(byteAcc, b);
+  end;
+  Result := len;
+end;
+
+function IsWideChar(ch: WideChar): Boolean;
+var
+  c: Word;
+begin
+  c := Ord(ch);
+  if c < $1100 then
+    Exit(False);
+  Result :=
+    ((c >= $1100) and (c <= $115F)) or
+    (c = $2329) or (c = $232A) or
+    ((c >= $2E80) and (c <= $303E)) or
+    ((c >= $3041) and (c <= $33FF)) or
+    ((c >= $3400) and (c <= $4DBF)) or
+    ((c >= $4E00) and (c <= $9FFF)) or
+    ((c >= $A000) and (c <= $A4CF)) or
+    ((c >= $A960) and (c <= $A97C)) or
+    ((c >= $AC00) and (c <= $D7A3)) or
+    ((c >= $F900) and (c <= $FAFF)) or
+    ((c >= $FE10) and (c <= $FE19)) or
+    ((c >= $FE30) and (c <= $FE6F)) or
+    ((c >= $FF01) and (c <= $FF60)) or
+    ((c >= $FFE0) and (c <= $FFE6));
+end;
+
+function CharCellWidth(ch: WideChar): Integer;
+begin
+  if IsWideChar(ch) then
+    Result := 2
+  else
+    Result := 1;
+end;
+
+function IsIdentChar(c: WideChar): Boolean;
 begin
   Result := ((c >= 'a') and (c <= 'z')) or
             ((c >= 'A') and (c <= 'Z')) or
@@ -285,7 +494,7 @@ begin
             (c = '_');
 end;
 
-function LeadingSpaces(const s: string): Integer;
+function LeadingSpaces(const s: UnicodeString): Integer;
 var
   i, len: Integer;
 begin
@@ -296,7 +505,7 @@ begin
   Result := i - 1;
 end;
 
-function WordStart(const s: string; col: Integer): Integer;
+function WordStart(const s: UnicodeString; col: Integer): Integer;
 var
   p: Integer;
 begin
@@ -308,7 +517,7 @@ begin
   Result := p;
 end;
 
-function WordEnd(const s: string; col: Integer): Integer;
+function WordEnd(const s: UnicodeString; col: Integer): Integer;
 var
   p, len: Integer;
 begin
@@ -321,7 +530,7 @@ begin
   Result := p;
 end;
 
-function PrevWord(const s: string; col: Integer): Integer;
+function PrevWord(const s: UnicodeString; col: Integer): Integer;
 var
   p: Integer;
 begin
@@ -335,7 +544,7 @@ begin
   Result := p;
 end;
 
-function NextWord(const s: string; col: Integer): Integer;
+function NextWord(const s: UnicodeString; col: Integer): Integer;
 var
   p, len: Integer;
 begin
@@ -350,10 +559,10 @@ begin
   Result := p;
 end;
 
-function FindForward(const line, pattern: string; startCol: Integer;
+function FindForward(const line, pattern: UnicodeString; startCol: Integer;
   wholeWord, caseSensitive: Boolean): Integer;
 var
-  sLine, sPat: string;
+  sLine, sPat: UnicodeString;
   p, lenLine, lenPat, idx: Integer;
   ok: Boolean;
 begin
@@ -372,8 +581,8 @@ begin
   end
   else
   begin
-    sLine := LowerCase(line);
-    sPat := LowerCase(pattern);
+    sLine := WideLowerCase(line);
+    sPat := WideLowerCase(pattern);
   end;
 
   idx := startCol + 1;
@@ -400,10 +609,10 @@ begin
   end;
 end;
 
-function FindBackward(const line, pattern: string; startCol: Integer;
+function FindBackward(const line, pattern: UnicodeString; startCol: Integer;
   wholeWord, caseSensitive: Boolean): Integer;
 var
-  sLine, sPat: string;
+  sLine, sPat: UnicodeString;
   i, lenLine, lenPat: Integer;
   ok: Boolean;
 begin
@@ -424,8 +633,8 @@ begin
   end
   else
   begin
-    sLine := LowerCase(line);
-    sPat := LowerCase(pattern);
+    sLine := WideLowerCase(line);
+    sPat := WideLowerCase(pattern);
   end;
 
   for i := startCol + 1 downto 1 do
@@ -489,9 +698,15 @@ begin
   lineh := 16;
   vislines := 20;
   viscols := 80;
+  {$IFDEF WINDOWS}
+  FLastImeX := -1;
+  FLastImeY := -1;
+  FLastImeFontSize := -1;
+  {$ENDIF}
 
   OnKeyDown := HandleKeyDown;
   OnKeyPress := HandleKeyPress;
+  OnUTF8KeyPress := HandleUTF8KeyPress;
   OnMouseDown := HandleMouseDown;
   OnMouseMove := HandleMouseMove;
   OnMouseUp := HandleMouseUp;
@@ -568,7 +783,7 @@ begin
   selcol := 0;
 end;
 
-procedure TEditor.SetLineText(idx: Integer; const s: string);
+procedure TEditor.SetLineText(idx: Integer; const s: UnicodeString);
 var
   i, len: Integer;
 begin
@@ -586,7 +801,7 @@ begin
   lines[idx].marked := False;
 end;
 
-procedure TEditor.InsertLine(idx: Integer; const s: string);
+procedure TEditor.InsertLine(idx: Integer; const s: UnicodeString);
 var
   i, n: Integer;
 begin
@@ -603,7 +818,7 @@ begin
   SetLineText(idx, s);
 end;
 
-function TEditor.GetLineText(idx: Integer): string;
+function TEditor.GetLineText(idx: Integer): UnicodeString;
 begin
   if (idx >= 0) and (idx < Length(lines)) then
     Result := lines[idx].str
@@ -628,7 +843,7 @@ begin
     for i := 0 to sl.Count - 1 do
     begin
       lines[i].endstate := 0;
-      SetLineText(i, StringReplace(sl[i], #9, StringOfChar(' ', Max(1, pref_indentvalue)), [rfReplaceAll]));
+      SetLineText(i, ExpandTabsU(DecodeToUnicode(sl[i]), Max(1, pref_indentvalue)));
     end;
   finally
     sl.Free;
@@ -655,7 +870,7 @@ begin
   sb := TStringList.Create;
   try
     for i := 0 to n - 1 do
-      sb.Add(lines[i].str);
+      sb.Add(UTF8Encode(lines[i].str));
     Result := sb.Text;
     // Strip trailing LineEnding added by TStringList.Text
     if (Length(Result) >= Length(LineEnding)) and
@@ -664,6 +879,53 @@ begin
   finally
     sb.Free;
   end;
+end;
+
+function TEditor.ColToVisualCol(ln, col: Integer): Integer;
+var
+  i, n, limit: Integer;
+begin
+  if col <= 0 then
+    Exit(0);
+  if (ln < 0) or (ln >= Length(lines)) then
+    Exit(col);
+  n := Length(lines[ln].chars);
+  limit := Min(col, n);
+  Result := 0;
+  for i := 0 to limit - 1 do
+    Inc(Result, CharCellWidth(lines[ln].chars[i].ch));
+  if col > n then
+    Inc(Result, col - n);
+end;
+
+function TEditor.PixelXToCol(ln, X: Integer; allowNegative: Boolean): Integer;
+var
+  gutterW, targetPx, accPx, i, n, cw: Integer;
+begin
+  if pref_showlinenumbers then
+    gutterW := 5 * charw
+  else
+    gutterW := 0;
+  if allowNegative and (X < gutterW) then
+    Exit(-1);
+  targetPx := leftcol * charw + (X - gutterW);
+  if targetPx <= 0 then
+    Exit(0);
+  if (ln < 0) or (ln >= Length(lines)) then
+    Exit(0);
+  n := Length(lines[ln].chars);
+  accPx := 0;
+  for i := 0 to n - 1 do
+  begin
+    cw := CharCellWidth(lines[ln].chars[i].ch) * charw;
+    if targetPx < accPx + (cw div 2) then
+      Exit(i);
+    Inc(accPx, cw);
+  end;
+  if pref_cursorline then
+    Result := n + (targetPx - accPx + charw div 2) div Max(1, charw)
+  else
+    Result := n;
 end;
 
 { Error bar }
@@ -728,14 +990,15 @@ begin
   else
   begin
     errline := code_error_line - 1;
-    errcol := code_error_position - 1;
     if errline < 0 then
       errline := 0;
     if errline >= Length(lines) then
     begin
       errline := Length(lines) - 1;
       errcol := Length(lines[errline].chars);
-    end;
+    end
+    else
+      errcol := Utf8BytePosToCharCol(lines[errline].str, code_error_position);
     if (errline > 0) and (errcol < LeadingSpaces(lines[errline].str)) then
     begin
       Dec(errline);
@@ -1092,7 +1355,8 @@ end;
 
 procedure TEditor.PopShowResourceClick(Sender: TObject);
 var
-  s, w: string;
+  s: UnicodeString;
+  w: string;
   p1, p2, id: Integer;
 begin
   s := GetLineText(curline);
@@ -1100,7 +1364,7 @@ begin
   p2 := WordEnd(s, curcol);
   if p1 >= p2 then
     Exit;
-  w := Copy(s, p1 + 1, p2 - p1);
+  w := UTF8Encode(Copy(s, p1 + 1, p2 - p1));
   id := Script_Find(w);
   if id >= 0 then begin Script_EditProperties(id); Exit; end;
   id := Object_Find(w);
@@ -1147,7 +1411,7 @@ end;
 procedure TEditor.SnippetItemClick(Sender: TObject);
 var
   idx, i, selend, selstart, selln: Integer;
-  lineStr, pre, post: string;
+  lineStr, pre, post, firstU: UnicodeString;
   sl: TStringList;
 begin
   if not (Sender is TMenuItem) then
@@ -1162,7 +1426,7 @@ begin
   lineStr := GetLineText(curline);
   pre := Copy(lineStr, 1, curcol);
   if Length(pre) < curcol then
-    pre := pre + StringOfChar(' ', curcol - Length(pre));
+    pre := pre + SpacesU(curcol - Length(pre));
   post := Copy(lineStr, curcol + 1, Length(lineStr));
 
   sl := TStringList.Create;
@@ -1175,11 +1439,16 @@ begin
         Inc(selstart, Length(pre));
         Inc(selend, Length(pre));
       end;
-      sl[0] := pre + sl[0];
-      sl[sl.Count - 1] := sl[sl.Count - 1] + post;
-      SetLineText(curline, sl[0]);
-      for i := 1 to sl.Count - 1 do
-        InsertLine(curline + i, sl[i]);
+      firstU := pre + DecodeToUnicode(sl[0]);
+      if sl.Count = 1 then
+        SetLineText(curline, firstU + post)
+      else
+      begin
+        SetLineText(curline, firstU);
+        for i := 1 to sl.Count - 2 do
+          InsertLine(curline + i, DecodeToUnicode(sl[i]));
+        InsertLine(curline + sl.Count - 1, DecodeToUnicode(sl[sl.Count - 1]) + post);
+      end;
       curline := curline + selln;
       curcol := selstart;
       selline := curline;
@@ -1225,7 +1494,8 @@ end;
 
 procedure TEditor.ShowCompletionNow(forced: Boolean);
 var
-  s, w: string;
+  s: UnicodeString;
+  w: string;
   p1, p2, xOffset: Integer;
   pt: TPoint;
 begin
@@ -1255,14 +1525,14 @@ begin
     Exit;
   end;
 
-  w := Copy(s, p1 + 1, curcol - p1);
+  w := UTF8Encode(Copy(s, p1 + 1, curcol - p1));
   if (w = '') and (not forced) then
   begin
     compform.HideCompletion;
     Exit;
   end;
 
-  xOffset := (p1 - leftcol) * charw;
+  xOffset := (ColToVisualCol(curline, p1) - leftcol) * charw;
   if pref_showlinenumbers then
     Inc(xOffset, 5 * charw);
   pt := ClientToScreen(Classes.Point(xOffset, (curline - topline + 1) * lineh));
@@ -1312,7 +1582,8 @@ end;
 
 procedure TEditor.ReplaceCompletion;
 var
-  s, sel: string;
+  s, selU: UnicodeString;
+  sel: string;
   p1, p2: Integer;
 begin
   if compform = nil then
@@ -1322,16 +1593,17 @@ begin
   if sel = '' then
     Exit;
 
+  selU := DecodeToUnicode(sel);
   UndoPush(4, curline, curline, curline, curline);
   s := GetLineText(curline);
   p1 := WordStart(s, curcol);
   p2 := WordEnd(s, curcol);
-  s := Copy(s, 1, p1) + sel + Copy(s, p2 + 1, Length(s));
+  s := Copy(s, 1, p1) + selU + Copy(s, p2 + 1, Length(s));
   SetLineText(curline, s);
   Color_Lines(lines, curline, curline);
   UpdateFindLine(curline);
   DoChanged;
-  curcol := p1 + Length(sel);
+  curcol := p1 + Length(selU);
   ClearSelection;
   EnsureCursorVisible;
   if CanFocus then
@@ -1527,6 +1799,8 @@ end;
 { Selection & viewport helpers }
 
 procedure TEditor.EnsureCursorVisible;
+var
+  vcol, cw: Integer;
 begin
   if curline < topline then
     topline := curline;
@@ -1535,10 +1809,16 @@ begin
   if topline < 0 then
     topline := 0;
 
-  if curcol < leftcol then
-    leftcol := curcol;
-  if (viscols > 0) and (curcol >= leftcol + viscols) then
-    leftcol := curcol - viscols + 1;
+  vcol := ColToVisualCol(curline, curcol);
+  cw := 1;
+  if (curline >= 0) and (curline < Length(lines)) and
+     (curcol >= 0) and (curcol < Length(lines[curline].chars)) then
+    cw := CharCellWidth(lines[curline].chars[curcol].ch);
+
+  if vcol < leftcol then
+    leftcol := vcol;
+  if (viscols > 0) and (vcol + cw - 1 >= leftcol + viscols) then
+    leftcol := vcol + cw - viscols;
   if leftcol < 0 then
     leftcol := 0;
 end;
@@ -1585,11 +1865,6 @@ begin
     c1 := 0;
     c2 := 100000;
   end;
-
-  if c1 < leftcol then
-    c1 := leftcol;
-  if c2 > leftcol + viscols then
-    c2 := leftcol + viscols;
 end;
 
 function TEditor.IsInSelection(ln, col: Integer): Boolean;
@@ -1600,13 +1875,13 @@ begin
   if not HasSelection then
     Exit;
   GetLineSelection(ln, c1, c2);
-  Result := (col >= c1) and (col <= c2 + 1);
+  Result := (c2 >= c1) and (col >= c1) and (col <= c2 + 1);
 end;
 
 procedure TEditor.DeleteSelectedRange;
 var
   l1, c1, l2, c2, i, delCnt, oldLen: Integer;
-  s1, s2: string;
+  s1, s2: UnicodeString;
 begin
   if not HasSelection then
     Exit;
@@ -1633,7 +1908,7 @@ begin
   begin
     s1 := GetLineText(l1);
     if Length(s1) < c1 then
-      s1 := s1 + StringOfChar(' ', c1 - Length(s1));
+      s1 := s1 + SpacesU(c1 - Length(s1));
     s2 := GetLineText(l2);
     SetLineText(l1, Copy(s1, 1, c1) + Copy(s2, c2 + 1, Length(s2)));
     delCnt := l2 - l1;
@@ -1664,16 +1939,16 @@ begin
 
   if l1 = l2 then
   begin
-    list.Add(Copy(GetLineText(l1), c1 + 1, c2 - c1));
+    list.Add(UTF8Encode(Copy(GetLineText(l1), c1 + 1, c2 - c1)));
     if c2 > Length(lines[l1].chars) then
       list.Add('');
   end
   else
   begin
-    list.Add(Copy(GetLineText(l1), c1 + 1, Length(GetLineText(l1))));
+    list.Add(UTF8Encode(Copy(GetLineText(l1), c1 + 1, Length(GetLineText(l1)))));
     for i := l1 + 1 to l2 - 1 do
-      list.Add(GetLineText(i));
-    list.Add(Copy(GetLineText(l2), 1, c2));
+      list.Add(UTF8Encode(GetLineText(i)));
+    list.Add(UTF8Encode(Copy(GetLineText(l2), 1, c2)));
     if c2 > Length(lines[l2].chars) then
       list.Add('');
   end;
@@ -1682,7 +1957,7 @@ end;
 procedure TEditor.InsertListAt(list: TStringList; ln, col: Integer);
 var
   i: Integer;
-  lineStr, firstStr, lastStr: string;
+  lineStr, firstStr, lastItemU, lastStr: UnicodeString;
 begin
   curline := ln;
   curcol := col;
@@ -1691,8 +1966,7 @@ begin
     Exit;
 
   lineStr := GetLineText(ln);
-  firstStr := Copy(lineStr, 1, col) + list[0];
-  lastStr := list[list.Count - 1] + Copy(lineStr, col + 1, Length(lineStr));
+  firstStr := Copy(lineStr, 1, col) + DecodeToUnicode(list[0]);
 
   if list.Count = 1 then
   begin
@@ -1702,11 +1976,13 @@ begin
   end
   else
   begin
-    selcol := Length(list[list.Count - 1]);
+    lastItemU := DecodeToUnicode(list[list.Count - 1]);
+    lastStr := lastItemU + Copy(lineStr, col + 1, Length(lineStr));
+    selcol := Length(lastItemU);
     selline := ln + list.Count - 1;
     SetLineText(ln, firstStr);
     for i := 1 to list.Count - 2 do
-      InsertLine(ln + i, list[i]);
+      InsertLine(ln + i, DecodeToUnicode(list[i]));
     InsertLine(ln + list.Count - 1, lastStr);
   end;
 end;
@@ -1845,9 +2121,9 @@ begin
   end;
 end;
 
-procedure TEditor.ReplaceCurrentMatch(const repl: string);
+procedure TEditor.ReplaceCurrentMatch(const repl: UnicodeString);
 var
-  s: string;
+  s: UnicodeString;
 begin
   s := GetLineText(curline);
   s := Copy(s, 1, curcol) + repl + Copy(s, selcol + 1, Length(s));
@@ -1861,7 +2137,7 @@ end;
 
 procedure TEditor.FindMatchingBracket;
 var
-  ch, target: Char;
+  ch, target: WideChar;
   back: Boolean;
   depth, ln, col: Integer;
 begin
@@ -1876,22 +2152,21 @@ begin
     Exit;
 
   ch := lines[curline].chars[curcol].ch;
-  if not (ch in ['(', ')', '[', ']', '{', '}']) then
+  if (ch <> '(') and (ch <> ')') and (ch <> '[') and
+     (ch <> ']') and (ch <> '{') and (ch <> '}') then
     Exit;
   if lines[curline].chars[curcol].color in [COL_COMMENT, COL_VALUE] then
     Exit;
 
   back := False;
-  case ch of
-    '(': begin target := ')'; back := False; end;
-    '[': begin target := ']'; back := False; end;
-    '{': begin target := '}'; back := False; end;
-    ')': begin target := '('; back := True; end;
-    ']': begin target := '['; back := True; end;
-    '}': begin target := '{'; back := True; end;
+  if ch = '(' then begin target := ')'; back := False; end
+  else if ch = '[' then begin target := ']'; back := False; end
+  else if ch = '{' then begin target := '}'; back := False; end
+  else if ch = ')' then begin target := '('; back := True; end
+  else if ch = ']' then begin target := '['; back := True; end
+  else if ch = '}' then begin target := '{'; back := True; end
   else
     Exit;
-  end;
 
   unmatchedBracket := True;
   depth := 1;
@@ -1943,8 +2218,9 @@ end;
 procedure TEditor.UpdateFunctionHelp;
 var
   ln, col, p1, p2, depth, argIdx, curArg, idx: Integer;
-  s, w, sig: string;
-  c: Char;
+  s, wU: UnicodeString;
+  w, sig: string;
+  c: WideChar;
 begin
   helpBefore := '';
   helpCurrent := '';
@@ -1963,7 +2239,7 @@ begin
     s := GetLineText(ln);
     p1 := WordStart(s, col);
     p2 := WordEnd(s, col);
-    w := Copy(s, p1 + 1, p2 - p1);
+    w := UTF8Encode(Copy(s, p1 + 1, p2 - p1));
     if (w <> '') and (p1 < Length(lines[ln].chars)) and
        (not (lines[ln].chars[p1].color in [COL_COMMENT, COL_VALUE])) then
     begin
@@ -2003,9 +2279,10 @@ begin
         begin
           s := GetLineText(ln);
           p1 := PrevWord(s, col);
-          w := Trim(Copy(s, p1 + 1, col - p1));
-          if (w <> '') and IsIdentChar(w[Length(w)]) then
+          wU := Trim(Copy(s, p1 + 1, col - p1));
+          if (wU <> '') and IsIdentChar(wU[Length(wU)]) then
           begin
+            w := UTF8Encode(wU);
             sig := Completion_FunctionHelp(w);
             if sig <> '' then
             begin
@@ -2117,6 +2394,7 @@ begin
   begin
     runActive := False;
     runText := '';
+    runWidthCells := 0;
     Exit;
   end;
 
@@ -2128,7 +2406,7 @@ begin
       3: Canvas.Brush.Color := $C0C0FF; // unmatched bracket
       4: Canvas.Brush.Color := $80FFFF; // find highlight
     end;
-    Canvas.FillRect(Bounds(runX, runY, runCount * charw, lineh));
+    Canvas.FillRect(Bounds(runX, runY, runWidthCells * charw, lineh));
   end;
 
   Canvas.Brush.Style := bsClear;
@@ -2152,16 +2430,40 @@ begin
   runActive := False;
   runBgMode := -9999;
   runText := '';
-  runCount := 0;
+  runWidthCells := 0;
 end;
 
 procedure TEditor.EmitChar(x, y, bgMode: Integer; const ci: TCharInfo);
+var
+  w: Integer;
+  chUtf8: string;
 begin
-  if runActive and (bgMode = runBgMode) and (ci.color = runColorIdx) and
+  w := CharCellWidth(ci.ch);
+  if Ord(ci.ch) < 128 then
+    chUtf8 := AnsiChar(ci.ch)
+  else
+    chUtf8 := UTF8Encode(UnicodeString(ci.ch));
+
+  if w > 1 then
+  begin
+    // Draw each wide character individually at its exact cell column so
+    // fallback CJK glyph metrics never drift subsequent characters.
+    FlushRun;
+    runActive := True;
+    runX := x;
+    runY := y;
+    runBgMode := bgMode;
+    runColorIdx := ci.color;
+    runUseColor := pref_colorcode;
+    runWidthCells := w;
+    runText := chUtf8;
+    FlushRun;
+  end
+  else if runActive and (bgMode = runBgMode) and (ci.color = runColorIdx) and
      (pref_colorcode = runUseColor) then
   begin
-    runText := runText + ci.ch;
-    Inc(runCount);
+    runText := runText + chUtf8;
+    Inc(runWidthCells);
   end
   else
   begin
@@ -2172,14 +2474,14 @@ begin
     runBgMode := bgMode;
     runColorIdx := ci.color;
     runUseColor := pref_colorcode;
-    runCount := 1;
-    runText := ci.ch;
+    runWidthCells := 1;
+    runText := chUtf8;
   end;
 end;
 
 procedure TEditor.DrawLine(ln: Integer);
 var
-  y, s1, s2, gutterW, firstC, lastC, c, x, bgMode: Integer;
+  y, s1, s2, vs1, vs2, gutterW, c, vcol, cw, maxVCol, x, bgMode: Integer;
   numStr: string;
 begin
   y := (ln - topline) * lineh;
@@ -2200,13 +2502,58 @@ begin
     Canvas.Brush.Color := pref_codecolors[9];
   Canvas.FillRect(Bounds(gutterW, y, ClientWidth - gutterW, lineh));
 
-  // Selection highlight rect
+  // Selection highlight rect (in visual cell units)
   if s2 >= s1 then
   begin
-    Canvas.Brush.Style := bsSolid;
-    Canvas.Brush.Color := pref_codecolors[11];
-    Canvas.FillRect(Bounds(gutterW + (s1 - leftcol) * charw, y,
-      (s2 - s1 + 1) * charw, lineh));
+    vs1 := ColToVisualCol(ln, s1);
+    if s2 >= 100000 then
+      vs2 := leftcol + viscols + 2
+    else
+      vs2 := ColToVisualCol(ln, s2 + 1);
+    if vs1 < leftcol then vs1 := leftcol;
+    if vs2 > leftcol + viscols + 2 then vs2 := leftcol + viscols + 2;
+    if vs2 > vs1 then
+    begin
+      Canvas.Brush.Style := bsSolid;
+      Canvas.Brush.Color := pref_codecolors[11];
+      Canvas.FillRect(Bounds(gutterW + (vs1 - leftcol) * charw, y,
+        (vs2 - vs1) * charw, lineh));
+    end;
+  end;
+
+  // Render visible characters with run batching (before gutter so any
+  // wide character straddling leftcol is cleanly clipped by the gutter)
+  if (ln >= 0) and (ln < Length(lines)) then
+  begin
+    runActive := False;
+    runText := '';
+    runWidthCells := 0;
+    vcol := 0;
+    maxVCol := leftcol + viscols + 1;
+    for c := 0 to High(lines[ln].chars) do
+    begin
+      cw := CharCellWidth(lines[ln].chars[c].ch);
+      if vcol > maxVCol then
+        Break;
+      if vcol + cw > leftcol then
+      begin
+        x := gutterW + (vcol - leftcol) * charw;
+        if ((ln = matchline) and (c = matchcol)) or
+           ((ln = curline) and (c = curcol) and (matchline >= 0)) then
+          bgMode := 2
+        else if (ln = curline) and (c = curcol) and unmatchedBracket then
+          bgMode := 3
+        else if (c >= s1) and (c <= s2) then
+          bgMode := 1
+        else if lines[ln].chars[c].found then
+          bgMode := 4
+        else
+          bgMode := 0;
+        EmitChar(x, y, bgMode, lines[ln].chars[c]);
+      end;
+      Inc(vcol, cw);
+    end;
+    FlushRun;
   end;
 
   // Line number gutter
@@ -2250,42 +2597,17 @@ begin
       Canvas.Font.Style := [];
     end;
   end;
-
-  if (ln < 0) or (ln >= Length(lines)) then
-    Exit;
-
-  // Render visible characters with run batching
-  runActive := False;
-  runText := '';
-  firstC := leftcol;
-  lastC := Min(High(lines[ln].chars), leftcol + viscols);
-  for c := firstC to lastC do
-  begin
-    x := gutterW + (c - leftcol) * charw;
-    if ((ln = matchline) and (c = matchcol)) or
-       ((ln = curline) and (c = curcol) and (matchline >= 0)) then
-      bgMode := 2
-    else if (ln = curline) and (c = curcol) and unmatchedBracket then
-      bgMode := 3
-    else if (c >= s1) and (c <= s2) then
-      bgMode := 1
-    else if lines[ln].chars[c].found then
-      bgMode := 4
-    else
-      bgMode := 0;
-    EmitChar(x, y, bgMode, lines[ln].chars[c]);
-  end;
-  FlushRun;
 end;
 
 procedure TEditor.DrawCaret;
 var
-  y, x, w, i, minX: Integer;
+  y, x, w, i, minX, vcol: Integer;
 begin
   if not (FCaretVisible or Focused or ((compform <> nil) and compform.Focused)) then
     Exit;
   y := (curline - topline) * lineh;
-  x := (curcol - leftcol) * charw - 1;
+  vcol := ColToVisualCol(curline, curcol);
+  x := (vcol - leftcol) * charw - 1;
   minX := -1;
   if pref_showlinenumbers then
   begin
@@ -2299,7 +2621,11 @@ begin
   if FOverwrite then
   begin
     Inc(x);
-    w := charw;
+    if (curline >= 0) and (curline < Length(lines)) and
+       (curcol >= 0) and (curcol < Length(lines[curline].chars)) then
+      w := CharCellWidth(lines[curline].chars[curcol].ch) * charw
+    else
+      w := charw;
   end;
 
   Canvas.Pen.Color := clWhite;
@@ -2312,6 +2638,67 @@ begin
   Canvas.Pen.Mode := pmCopy;
   FCaretVisible := not FCaretVisible;
 end;
+
+{$IFDEF WINDOWS}
+procedure TEditor.UpdateIMEPosition(force: Boolean);
+var
+  imc: HIMC;
+  cf: COMPOSITIONFORM;
+  lf: LOGFONTW;
+  vcol, x, y, fsize: Integer;
+  fn: UnicodeString;
+begin
+  if not HandleAllocated then
+    Exit;
+  vcol := ColToVisualCol(curline, curcol);
+  x := (vcol - leftcol) * charw;
+  if pref_showlinenumbers then
+    Inc(x, 5 * charw);
+  y := (curline - topline) * lineh;
+  if x < 0 then x := 0;
+  if y < 0 then y := 0;
+  fsize := Max(6, pref_fontsize);
+
+  if (not force) and (x = FLastImeX) and (y = FLastImeY) and (fsize = FLastImeFontSize) then
+    Exit;
+
+  imc := ImmGetContext(Handle);
+  if imc = 0 then
+    Exit;
+  try
+    FLastImeX := x;
+    FLastImeY := y;
+    FLastImeFontSize := fsize;
+
+    FillChar(cf, SizeOf(cf), 0);
+    cf.dwStyle := CFS_POINT;
+    cf.ptCurrentPos.x := x;
+    cf.ptCurrentPos.y := y;
+    ImmSetCompositionWindow(imc, @cf);
+
+    FillChar(lf, SizeOf(lf), 0);
+    lf.lfHeight := -MulDiv(fsize, Screen.PixelsPerInch, 72);
+    lf.lfCharSet := DEFAULT_CHARSET;
+    if pref_fontname <> '' then
+      fn := DecodeToUnicode(pref_fontname)
+    else
+      fn := 'Courier New';
+    if Length(fn) >= LF_FACESIZE then
+      SetLength(fn, LF_FACESIZE - 1);
+    if Length(fn) > 0 then
+      Move(fn[1], lf.lfFaceName[0], Length(fn) * SizeOf(WideChar));
+    ImmSetCompositionFontW(imc, @lf);
+  finally
+    ImmReleaseContext(Handle, imc);
+  end;
+end;
+
+procedure TEditor.WMImeStartComposition(var Msg: TLMessage);
+begin
+  UpdateIMEPosition(True);
+  Msg.Result := 0;
+end;
+{$ENDIF}
 
 procedure TEditor.CaretTimerTick(Sender: TObject);
 begin
@@ -2338,6 +2725,10 @@ begin
   FCaretVisible := False;
   if not HasSelection then
     DrawCaret;
+  {$IFDEF WINDOWS}
+  if Focused then
+    UpdateIMEPosition(False);
+  {$ENDIF}
   carettimer.Interval := 1000;
   carettimer.Enabled := True;
 end;
@@ -2388,8 +2779,8 @@ begin
       Printer.Canvas.Font.Color := clBlack;
       Printer.Canvas.Font.Style := [];
     end;
-    Printer.Canvas.TextOut(cx, y, lines[ln].chars[c].ch);
-    Inc(cx, chW);
+    Printer.Canvas.TextOut(cx, y, UTF8Encode(UnicodeString(lines[ln].chars[c].ch)));
+    Inc(cx, CharCellWidth(lines[ln].chars[c].ch) * chW);
   end;
 end;
 
@@ -2441,7 +2832,7 @@ end;
 procedure TEditor.InsertTab;
 var
   spaces, prevLn, i: Integer;
-  s, prevStr: string;
+  s, prevStr: UnicodeString;
 begin
   spaces := Max(1, pref_indentvalue) - (curcol mod Max(1, pref_indentvalue));
   if pref_smarttabs and (curline > 0) then
@@ -2465,8 +2856,8 @@ begin
 
   s := GetLineText(curline);
   if Length(s) < curcol then
-    s := s + StringOfChar(' ', curcol - Length(s));
-  Insert(StringOfChar(' ', spaces), s, curcol + 1);
+    s := s + SpacesU(curcol - Length(s));
+  Insert(SpacesU(spaces), s, curcol + 1);
   SetLineText(curline, s);
   Inc(curcol, spaces);
   ClearSelection;
@@ -2477,7 +2868,7 @@ end;
 
 procedure TEditor.HandleKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 var
-  s, prevStr, tail: string;
+  s, prevStr, tail: UnicodeString;
   ind, prevLn, p: Integer;
 begin
   // Ignore AltGr (Ctrl+Alt)
@@ -2598,7 +2989,7 @@ begin
         s := GetLineText(curline);
         tail := Copy(s, curcol + 1, Length(s));
         SetLineText(curline, Copy(s, 1, curcol));
-        InsertLine(curline + 1, StringOfChar(' ', ind) + tail);
+        InsertLine(curline + 1, SpacesU(ind) + tail);
         Inc(curline);
         curcol := ind;
         ClearSelection;
@@ -2824,10 +3215,75 @@ begin
   end;
 end;
 
-procedure TEditor.HandleKeyPress(Sender: TObject; var Key: Char);
+procedure TEditor.InsertUnicodeText(const txt: UnicodeString);
 var
   hadSel: Boolean;
-  s: string;
+  s: UnicodeString;
+begin
+  if txt = '' then
+    Exit;
+
+  hadSel := HasSelection;
+  if hadSel then
+  begin
+    UndoPush(4, 0, 100000, 0, 100000);
+    DeleteSelectedRange;
+    Color_All(lines);
+    UpdateFindAll;
+  end
+  else
+    UndoPush(3, curline, curline, curline, curline);
+
+  s := GetLineText(curline);
+  if Length(s) < curcol then
+    s := s + SpacesU(curcol - Length(s));
+
+  if (not hadSel) and FOverwrite and (curcol < Length(s)) and (Length(txt) = 1) then
+    s[curcol + 1] := txt[1]
+  else
+    Insert(txt, s, curcol + 1);
+
+  SetLineText(curline, s);
+  Color_Lines(lines, curline, curline);
+  UpdateFindLine(curline);
+  DoChanged;
+  Inc(curcol, Length(txt));
+  ClearSelection;
+  EnsureCursorVisible;
+  if (Length(txt) = 1) and IsIdentChar(txt[1]) then
+  begin
+    compPending := True;
+    ResetCompletionTimer;
+  end
+  else
+    HideCompletionNow;
+  {$IFDEF WINDOWS}
+  UpdateIMEPosition(False);
+  {$ENDIF}
+  Refresh;
+end;
+
+procedure TEditor.HandleUTF8KeyPress(Sender: TObject; var UTF8Key: TUTF8Char);
+var
+  u: UnicodeString;
+begin
+  if (UTF8Key = ' ') and KeyDownState(VK_CONTROL) then
+  begin
+    compForced := True;
+    ShowCompletionNow(True);
+    UTF8Key := '';
+    Exit;
+  end;
+
+  u := UTF8Decode(UTF8Key);
+  if (Length(u) >= 1) and (u[1] >= #32) and (u[1] <> #127) then
+  begin
+    InsertUnicodeText(u);
+    UTF8Key := '';
+  end;
+end;
+
+procedure TEditor.HandleKeyPress(Sender: TObject; var Key: Char);
 begin
   if (Key = ' ') and KeyDownState(VK_CONTROL) then
   begin
@@ -2839,41 +3295,8 @@ begin
 
   if (Key >= #32) and (Key <> #127) then
   begin
-    hadSel := HasSelection;
-    if hadSel then
-    begin
-      UndoPush(4, 0, 100000, 0, 100000);
-      DeleteSelectedRange;
-      Color_All(lines);
-      UpdateFindAll;
-    end
-    else
-      UndoPush(3, curline, curline, curline, curline);
-
-    s := GetLineText(curline);
-    if Length(s) < curcol then
-      s := s + StringOfChar(' ', curcol - Length(s));
-
-    if (not hadSel) and FOverwrite and (curcol < Length(s)) then
-      s[curcol + 1] := Key
-    else
-      Insert(Key, s, curcol + 1);
-
-    SetLineText(curline, s);
-    Color_Lines(lines, curline, curline);
-    UpdateFindLine(curline);
-    DoChanged;
-    Inc(curcol);
-    ClearSelection;
-    EnsureCursorVisible;
-    if IsIdentChar(Key) then
-    begin
-      compPending := True;
-      ResetCompletionTimer;
-    end
-    else
-      HideCompletionNow;
-    Refresh;
+    InsertUnicodeText(UnicodeString(WideChar(Ord(Key))));
+    Key := #0;
   end;
 end;
 
@@ -2892,13 +3315,7 @@ begin
   if ln < 0 then ln := 0;
   if ln >= Length(lines) then ln := High(lines);
 
-  col := leftcol + (X + charw div 2) div Max(1, charw);
-  if pref_showlinenumbers then
-    Dec(col, 5);
-  if not pref_cursorline then
-    col := Min(col, Length(lines[ln].chars));
-  if col < 0 then
-    col := 0;
+  col := PixelXToCol(ln, X, False);
 
   FMouseMode := -1;
   if IsInSelection(ln, col) then
@@ -2947,13 +3364,7 @@ begin
   if ln < 0 then ln := 0;
   if ln >= Length(lines) then ln := High(lines);
 
-  col := leftcol + (X + charw div 2) div Max(1, charw);
-  if pref_showlinenumbers then
-    Dec(col, 5);
-  if not pref_cursorline then
-    col := Min(col, Length(lines[ln].chars));
-  if col < 0 then
-    col := 0;
+  col := PixelXToCol(ln, X, False);
 
   if FMouseMode = 1 then
   begin
@@ -3009,13 +3420,7 @@ begin
     ln := topline + Y div Max(1, lineh);
     if ln < 0 then ln := 0;
     if ln >= Length(lines) then ln := High(lines);
-    col := leftcol + (X + charw div 2) div Max(1, charw);
-    if pref_showlinenumbers then
-      Dec(col, 5);
-    if not pref_cursorline then
-      col := Min(col, Length(lines[ln].chars));
-    if col < 0 then
-      col := 0;
+    col := PixelXToCol(ln, X, False);
     curline := ln;
     curcol := col;
     ClearSelection;
@@ -3065,7 +3470,7 @@ procedure TEditor.HandleDblClick(Sender: TObject);
 var
   pt: TPoint;
   ln, col: Integer;
-  s: string;
+  s: UnicodeString;
 begin
   UndoPush(1, 0, -1, 0, -1);
   if CanFocus then
@@ -3074,14 +3479,10 @@ begin
   ln := topline + pt.Y div Max(1, lineh);
   if ln < 0 then ln := 0;
   if ln >= Length(lines) then ln := High(lines);
-  col := leftcol + (pt.X + charw div 2) div Max(1, charw);
-  if pref_showlinenumbers then
-    Dec(col, 5);
-  if not pref_cursorline then
-    col := Min(col, Length(lines[ln].chars));
+  col := PixelXToCol(ln, pt.X, True);
 
   curline := ln;
-  curcol := col;
+  curcol := Max(0, col);
   ClearSelection;
 
   if col >= 0 then
@@ -3140,7 +3541,7 @@ begin
     for i := 0 to sl.Count - 1 do
     begin
       lines[i].endstate := 0;
-      SetLineText(i, StringReplace(sl[i], #9, StringOfChar(' ', Max(1, pref_indentvalue)), [rfReplaceAll]));
+      SetLineText(i, ExpandTabsU(DecodeToUnicode(sl[i]), Max(1, pref_indentvalue)));
     end;
   finally
     sl.Free;
@@ -3161,7 +3562,7 @@ begin
   sl := TStringList.Create;
   try
     for i := 0 to High(lines) do
-      sl.Add(lines[i].str);
+      sl.Add(UTF8Encode(lines[i].str));
     sl.SaveToFile(savedlg.FileName);
   finally
     sl.Free;
@@ -3191,7 +3592,7 @@ end;
 procedure TEditor.CopyToClipboard;
 var
   l1, c1, l2, c2, i: Integer;
-  res: string;
+  res: UnicodeString;
 begin
   if not HasSelection then
     Exit;
@@ -3222,19 +3623,20 @@ begin
       res := res + #13#10;
   end;
 
-  Clipboard.AsText := res;
+  Clipboard.AsText := UTF8Encode(res);
 end;
 
 function TEditor.ClipboardCanPaste: Boolean;
 begin
-  Result := Clipboard.HasFormat(CF_TEXT);
+  Result := Clipboard.HasFormat(CF_TEXT) or Clipboard.HasFormat(CF_UNICODETEXT);
 end;
 
 procedure TEditor.PasteFromClipboard;
 var
-  clipTxt, lineStr, pre, post: string;
+  clipTxt: string;
+  lineStr, pre, post, firstU, lastU: UnicodeString;
   sl: TStringList;
-  i, len: Integer;
+  i, len, tabSize: Integer;
 begin
   if not ClipboardCanPaste then
     Exit;
@@ -3246,10 +3648,11 @@ begin
   lineStr := GetLineText(curline);
   pre := Copy(lineStr, 1, curcol);
   if Length(pre) < curcol then
-    pre := pre + StringOfChar(' ', curcol - Length(pre));
+    pre := pre + SpacesU(curcol - Length(pre));
   post := Copy(lineStr, curcol + 1, Length(lineStr));
 
   clipTxt := Clipboard.AsText;
+  tabSize := Max(1, pref_indentvalue);
   sl := TStringList.Create;
   try
     sl.Text := clipTxt;
@@ -3258,17 +3661,24 @@ begin
       sl.Add('');
     if sl.Count = 0 then
       sl.Add('');
-    for i := 0 to sl.Count - 1 do
-      sl[i] := StringReplace(sl[i], #9, StringOfChar(' ', Max(1, pref_indentvalue)), [rfReplaceAll]);
 
-    sl[0] := pre + sl[0];
-    curcol := Length(sl[sl.Count - 1]);
-    sl[sl.Count - 1] := sl[sl.Count - 1] + post;
-
-    SetLineText(curline, sl[0]);
-    for i := 1 to sl.Count - 1 do
+    firstU := pre + ExpandTabsU(DecodeToUnicode(sl[0]), tabSize);
+    if sl.Count = 1 then
     begin
-      InsertLine(curline + 1, sl[i]);
+      curcol := Length(firstU);
+      SetLineText(curline, firstU + post);
+    end
+    else
+    begin
+      SetLineText(curline, firstU);
+      for i := 1 to sl.Count - 2 do
+      begin
+        InsertLine(curline + 1, ExpandTabsU(DecodeToUnicode(sl[i]), tabSize));
+        Inc(curline);
+      end;
+      lastU := ExpandTabsU(DecodeToUnicode(sl[sl.Count - 1]), tabSize);
+      curcol := Length(lastU);
+      InsertLine(curline + 1, lastU + post);
       Inc(curline);
     end;
   finally
@@ -3320,7 +3730,7 @@ begin
   ind := Max(1, pref_indentvalue);
   UndoPush(4, l1, l2, l1, l2);
   for i := l1 to l2 do
-    SetLineText(i, StringOfChar(' ', ind) + GetLineText(i));
+    SetLineText(i, SpacesU(ind) + GetLineText(i));
   if selcol > 0 then Inc(selcol, ind);
   if curcol > 0 then Inc(curcol, ind);
   Color_Lines(lines, l1, l2);
@@ -3333,7 +3743,7 @@ end;
 procedure TEditor.UnindentSelection;
 var
   l1, l2, maxCol, i, minSp, sp: Integer;
-  s: string;
+  s: UnicodeString;
 begin
   l1 := Min(curline, selline);
   l2 := Max(curline, selline);
@@ -3391,10 +3801,13 @@ begin
 end;
 
 procedure TEditor.SetSearch(const str: string; caseSens, wholeWord: Boolean);
+var
+  strU: UnicodeString;
 begin
-  if (str <> searchStr) or (caseSens <> searchCase) or (wholeWord <> searchWhole) then
+  strU := DecodeToUnicode(str);
+  if (strU <> searchStr) or (caseSens <> searchCase) or (wholeWord <> searchWhole) then
   begin
-    searchStr := str;
+    searchStr := strU;
     searchCase := caseSens;
     searchWhole := wholeWord;
     UpdateFindAll;
@@ -3452,7 +3865,7 @@ begin
   if Result then
   begin
     UndoPush(3, curline, curline, curline, curline);
-    ReplaceCurrentMatch(repl);
+    ReplaceCurrentMatch(DecodeToUnicode(repl));
     DoChanged;
     EnsureCursorVisible;
     if CanFocus then SetFocus;
@@ -3466,7 +3879,7 @@ begin
   if Result then
   begin
     UndoPush(3, curline, curline, curline, curline);
-    ReplaceCurrentMatch(repl);
+    ReplaceCurrentMatch(DecodeToUnicode(repl));
     DoChanged;
     EnsureCursorVisible;
     if CanFocus then SetFocus;
@@ -3480,7 +3893,7 @@ begin
   if Result then
   begin
     UndoPush(3, curline, curline, curline, curline);
-    ReplaceCurrentMatch(repl);
+    ReplaceCurrentMatch(DecodeToUnicode(repl));
     DoChanged;
     EnsureCursorVisible;
     if CanFocus then SetFocus;
@@ -3494,7 +3907,7 @@ begin
   if Result then
   begin
     UndoPush(3, curline, curline, curline, curline);
-    ReplaceCurrentMatch(repl);
+    ReplaceCurrentMatch(DecodeToUnicode(repl));
     DoChanged;
     EnsureCursorVisible;
     if CanFocus then SetFocus;
@@ -3503,18 +3916,21 @@ begin
 end;
 
 function TEditor.ReplaceAll(const repl: string): Boolean;
+var
+  replU: UnicodeString;
 begin
   Result := InternalFindFirst;
   if Result then
   begin
+    replU := DecodeToUnicode(repl);
     UndoPush(4, 0, 100000, 0, 100000);
-    ReplaceCurrentMatch(repl);
+    ReplaceCurrentMatch(replU);
     while True do
     begin
       curcol := Max(0, selcol - 1);
       if not InternalFindNext then
         Break;
-      ReplaceCurrentMatch(repl);
+      ReplaceCurrentMatch(replU);
     end;
     DoChanged;
     EnsureCursorVisible;

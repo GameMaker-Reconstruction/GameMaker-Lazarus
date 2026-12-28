@@ -35,7 +35,6 @@ type
     ShowNewsCheck: TCheckBox;
     NewsBrowserCheck: TCheckBox;
     MaxBackupValue: TValueEdit;
-    RadioButton1: TRadioButton;
     GameMakerTV: TComboBox;
     TabSheet5: TTabSheet;
     GroupBox3: TGroupBox;

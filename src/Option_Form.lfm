@@ -6,7 +6,6 @@ object OptionForm: TOptionForm
   Caption = 'Global Game Settings'
   ClientHeight = 464
   ClientWidth = 411
-  Color = clBtnFace
   Font.Color = clWindowText
   Font.Height = -11
   Font.Name = 'MS Sans Serif'

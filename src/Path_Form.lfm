@@ -483,6 +483,7 @@ object PathForm: TPathForm
       Top = 0
       Width = 47
       Height = 22
+      AutoSize = False
       Caption = '  Snap &X: '
       FocusControl = HSnapValue
       Layout = tlCenter
@@ -510,6 +511,7 @@ object PathForm: TPathForm
       Top = 0
       Width = 47
       Height = 22
+      AutoSize = False
       Caption = '  Snap &Y: '
       FocusControl = VSnapValue
       Layout = tlCenter

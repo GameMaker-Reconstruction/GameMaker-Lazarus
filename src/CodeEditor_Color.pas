@@ -20,13 +20,13 @@ const
 
 type
   TCharInfo = record
-    ch: Char;
+    ch: WideChar;
     color: Integer;
     found: Boolean;
   end;
 
   TLineInfo = record
-    str: string;
+    str: UnicodeString;
     chars: array of TCharInfo;
     endstate: Integer;
     marked: Boolean;
@@ -72,7 +72,7 @@ procedure Color_Line(var line: TLineInfo; startstate: Integer);
 var
   i, j, n, startPos, col: Integer;
   word: string;
-  c: Char;
+  c: WideChar;
 begin
   n := Length(line.chars);
   for i := 0 to n - 1 do
@@ -227,7 +227,7 @@ begin
         ((line.chars[i].ch >= '0') and (line.chars[i].ch <= '9')) or
         (line.chars[i].ch = '_')) do
       begin
-        word := word + line.chars[i].ch;
+        word := word + AnsiChar(line.chars[i].ch);
         Inc(i);
       end;
 

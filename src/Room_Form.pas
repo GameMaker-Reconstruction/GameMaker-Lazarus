@@ -281,6 +281,7 @@ type
     procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure FormKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure Splitter3Moved(Sender: TObject);
+    procedure ScrollBox3Resize(Sender: TObject);
     procedure MiniMapImageMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure MiniMapImageMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
     procedure MiniMapImageMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
@@ -347,6 +348,7 @@ type
     procedure Undo_Save;
     procedure Undo_Do;
     procedure UpdateButtons;
+    procedure UpdateTabScrollBar;
     procedure SnapPoint(var ax, ay: Integer);
     procedure FillSettings;
     function InstanceRect(ind: Integer): TRect;
@@ -384,6 +386,7 @@ type
     procedure DrawRoom;
     procedure ShowStatus(Shift: TShiftState; X, Y: Integer);
     procedure SetSize;
+    procedure ZoomAt(imgX, imgY, WheelDelta: Integer);
     procedure MiniMapGoto(X, Y: Integer);
     procedure DrawMiniMap(redraw: Boolean);
   public
@@ -520,6 +523,7 @@ begin
   end;
 
   frm.TabPagesChange(frm.TabPages);
+  frm.UpdateTabScrollBar;
   frm.DrawMiniMap(True);
   Result := frm;
 end;
@@ -937,7 +941,30 @@ end;
 
 procedure TRoomForm.Splitter3Moved(Sender: TObject);
 begin
+  UpdateTabScrollBar;
   DrawMiniMap(True);
+end;
+
+procedure TRoomForm.UpdateTabScrollBar;
+var
+  clientH, rangeH, newPage: Integer;
+begin
+  if ScrollBox3 = nil then
+    Exit;
+  rangeH := ScrollBox3.VertScrollBar.Range;
+  if rangeH < 1 then
+    Exit;
+  clientH := ScrollBox3.ClientHeight;
+  if clientH < 1 then
+    clientH := 1;
+  newPage := Min(rangeH, clientH);
+  if ScrollBox3.VertScrollBar.Page <> newPage then
+    ScrollBox3.VertScrollBar.Page := newPage;
+end;
+
+procedure TRoomForm.ScrollBox3Resize(Sender: TObject);
+begin
+  UpdateTabScrollBar;
 end;
 
 procedure TRoomForm.PersistentCheckClick(Sender: TObject);
@@ -3557,24 +3584,49 @@ begin
   end;
 end;
 
-procedure TRoomForm.ZoomOutButtonClick(Sender: TObject);
+procedure TRoomForm.ZoomAt(imgX, imgY, WheelDelta: Integer);
 var
-  pt: TPoint;
-  handled: Boolean;
+  rx, ry: Double;
 begin
-  pt := ImagePanel.ClientToScreen(Point(ImagePanel.Width div 2, ImagePanel.Height div 2));
-  handled := False;
-  FormMouseWheel(Sender, [], -120, pt, handled);
+  rx := (imgX + xscroll) / zoom;
+  ry := (imgY + yscroll) / zoom;
+
+  if WheelDelta >= 0 then
+    zoom := zoom * 1.25
+  else
+    zoom := zoom / 1.25;
+
+  if zoom > 32.0 then
+    zoom := 32.0;
+  if zoom < 0.05 then
+    zoom := 0.05;
+  if (zoom > 1.0) and (zoom < 1.2) then
+    zoom := 1.0;
+  if (zoom < 1.0) and (zoom > 0.85) then
+    zoom := 1.0;
+
+  xscroll := Round(rx * zoom) - imgX;
+  yscroll := Round(ry * zoom) - imgY;
+
+  if not nozoomupdate then
+  begin
+    SetSize;
+    if theroom <> nil then
+    begin
+      DrawMiniMap(False);
+      DrawRoom;
+    end;
+  end;
+end;
+
+procedure TRoomForm.ZoomOutButtonClick(Sender: TObject);
+begin
+  ZoomAt(RoomImg.Width div 2, RoomImg.Height div 2, -120);
 end;
 
 procedure TRoomForm.ZoomInButtonClick(Sender: TObject);
-var
-  pt: TPoint;
-  handled: Boolean;
 begin
-  pt := ImagePanel.ClientToScreen(Point(ImagePanel.Width div 2, ImagePanel.Height div 2));
-  handled := False;
-  FormMouseWheel(Sender, [], 120, pt, handled);
+  ZoomAt(RoomImg.Width div 2, RoomImg.Height div 2, 120);
 end;
 
 procedure TRoomForm.NoZoomButtonClick(Sender: TObject);
@@ -3593,39 +3645,21 @@ end;
 procedure TRoomForm.FormMouseWheel(Sender: TObject; Shift: TShiftState;
   WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
 var
-  pt: TPoint;
-  rx, ry: Single;
+  screenPt, panelPt, imgPt: TPoint;
 begin
-  pt := ImagePanel.ScreenToClient(MousePos);
-  rx := (pt.X + xscroll) / zoom;
-  ry := (pt.Y + yscroll) / zoom;
-
-  if WheelDelta >= 0 then
-    zoom := zoom * 1.25
+  // In LCL, OnMouseWheel passes MousePos in Sender's client coordinates
+  // (unlike Delphi VCL where MousePos is in screen coordinates).
+  if Sender is TControl then
+    screenPt := TControl(Sender).ClientToScreen(MousePos)
   else
-    zoom := zoom / 1.25;
+    screenPt := MousePos;
 
-  if zoom > 32.0 then
-    zoom := 32.0;
-  if zoom < 0.05 then
-    zoom := 0.05;
-  if (zoom > 1.0) and (zoom < 1.2) then
-    zoom := 1.0;
-  if (zoom < 1.0) and (zoom > 0.85) then
-    zoom := 1.0;
+  panelPt := ImagePanel.ScreenToClient(screenPt);
+  if not PtInRect(Rect(0, 0, ImagePanel.Width, ImagePanel.Height), panelPt) then
+    Exit;
 
-  xscroll := Round(rx * zoom) - pt.X;
-  yscroll := Round(ry * zoom) - pt.Y;
-
-  if not nozoomupdate then
-  begin
-    SetSize;
-    if theroom <> nil then
-    begin
-      DrawMiniMap(False);
-      DrawRoom;
-    end;
-  end;
+  imgPt := RoomImg.ScreenToClient(screenPt);
+  ZoomAt(imgPt.X, imgPt.Y, WheelDelta);
   Handled := True;
 end;
 

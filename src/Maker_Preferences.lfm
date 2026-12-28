@@ -6,7 +6,6 @@ object PreferencesForm: TPreferencesForm
   Caption = 'Preferences'
   ClientHeight = 400
   ClientWidth = 611
-  Color = clBtnFace
   Font.Color = clWindowText
   Font.Height = -11
   Font.Name = 'MS Sans Serif'
@@ -254,14 +253,6 @@ object PreferencesForm: TPreferencesForm
           MaxValue = 999999
           NormalColor = clWhite
           ErrorColor = clRed
-        end
-        object RadioButton1: TRadioButton
-          Left = 358
-          Top = 138
-          Width = 1
-          Height = 17
-          Caption = 'RadioButton1'
-          TabOrder = 11
         end
         object GameMakerTV: TComboBox
           Left = 314

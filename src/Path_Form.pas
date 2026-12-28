@@ -281,7 +281,7 @@ begin
 
   n := Round(thepath.length / 4);
   can := PathImage.Picture.Bitmap.Canvas;
-  can.Brush.Color := clSilver;
+  can.Brush.Color := clWhite;
   can.Brush.Style := bsSolid;
   can.FillRect(Rect(0, 0, PathImage.Width, PathImage.Height));
   if roomimage <> nil then

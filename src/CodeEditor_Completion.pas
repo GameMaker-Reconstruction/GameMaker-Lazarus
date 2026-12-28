@@ -47,6 +47,7 @@ type
     procedure FormCreate(Sender: TObject);
     procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure FormKeyPress(Sender: TObject; var Key: Char);
+    procedure FormUTF8KeyPress(Sender: TObject; var UTF8Key: TUTF8Char);
     procedure FormMouseWheelDown(Sender: TObject; Shift: TShiftState;
       MousePos: TPoint; var Handled: Boolean);
     procedure FormMouseWheelUp(Sender: TObject; Shift: TShiftState;
@@ -587,6 +588,7 @@ procedure TCompletionForm.FormCreate(Sender: TObject);
 begin
   BorderStyle := bsNone;
   FUpdatingBounds := False;
+  OnUTF8KeyPress := FormUTF8KeyPress;
   helplist := THelpList.Create(Self);
 end;
 
@@ -603,6 +605,14 @@ begin
   if (helplist <> nil) and (helplist.editor is TEditor) then
     TEditor(helplist.editor).HandleKeyPress(helplist.editor, Key);
   Key := #0;
+end;
+
+procedure TCompletionForm.FormUTF8KeyPress(Sender: TObject;
+  var UTF8Key: TUTF8Char);
+begin
+  if (helplist <> nil) and (helplist.editor is TEditor) then
+    TEditor(helplist.editor).HandleUTF8KeyPress(helplist.editor, UTF8Key);
+  UTF8Key := '';
 end;
 
 procedure TCompletionForm.FormMouseWheelDown(Sender: TObject;

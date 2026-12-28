@@ -4,7 +4,6 @@ object RoomForm: TRoomForm
   Caption = 'Room Properties'
   ClientHeight = 534
   ClientWidth = 972
-  Color = clBtnFace
   Constraints.MinHeight = 368
   Constraints.MinWidth = 400
   Font.Color = clWindowText
@@ -228,11 +227,13 @@ object RoomForm: TRoomForm
       Width = 246
       Height = 301
       VertScrollBar.Range = 450
+      VertScrollBar.Tracking = True
       Align = alClient
       AutoScroll = False
       AutoSize = True
       BorderStyle = bsNone
       TabOrder = 1
+      OnResize = ScrollBox3Resize
       object TabPages: TPageControl
         Left = 0
         Top = 0
@@ -1717,6 +1718,7 @@ object RoomForm: TRoomForm
       Top = 0
       Width = 47
       Height = 22
+      AutoSize = False
       Caption = '  Snap &X: '
       FocusControl = HSnapValue
       Layout = tlCenter
@@ -1744,6 +1746,7 @@ object RoomForm: TRoomForm
       Top = 0
       Width = 47
       Height = 22
+      AutoSize = False
       Caption = '  Snap &Y: '
       FocusControl = VSnapValue
       Layout = tlCenter
